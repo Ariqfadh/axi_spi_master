@@ -184,7 +184,7 @@ module spi_master #(
         case (state)
             READY:    next_state = IDLE;
             IDLE:     if (start) next_state = TRANSFER;
-            TRANSFER: if (bit_cnt == 0 && sclk == cpol && clk_cnt == 0)
+            TRANSFER: if (bit_cnt == 0)
                         next_state = FINISH;
             FINISH:   next_state = READY;
         endcase

@@ -128,8 +128,13 @@ module axi_spi_master_tb;
                     $display("[%0t] SPI Slave: Received byte = 0x%0h", $time, {slave_rx_reg[6:0], mosi});
             end
             if (shift_on_posedge) begin
-                slave_shift_reg <= {slave_shift_reg[6:0], 1'b0};
-                slave_bit_counter <= slave_bit_counter + 1;
+                // For CPHA=1, skip the very first shift so MSB is stable for first sample
+                if (tb_cpha && !slave_cpha1_primed) begin
+                    slave_cpha1_primed <= 1'b1;
+                end else begin
+                    slave_shift_reg <= {slave_shift_reg[6:0], 1'b0};
+                    slave_bit_counter <= slave_bit_counter + 1;
+                end
             end
         end
     end
