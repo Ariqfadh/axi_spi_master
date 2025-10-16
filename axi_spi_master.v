@@ -145,8 +145,6 @@ module axi4lite_wrapper_spi #(
         .cs         (cs)
     );
 
-    // Map CPOL/CPHA from control register bits
-    // reg_ctrl[4] = CPOL, reg_ctrl[5] = CPHA
     assign spi_cpol = reg_ctrl[4];
     assign spi_cpha = reg_ctrl[5];
     
@@ -154,7 +152,6 @@ module axi4lite_wrapper_spi #(
     // PROPER SPI START PULSE GENERATION
     // ----------------------------------------------------------------
     
-    // Capture start request
     always @(posedge ACLK) begin
         if (!ARESETN) begin
             spi_start_req <= 1'b0;
@@ -381,7 +378,6 @@ module axi4lite_wrapper_spi #(
             reg_done_sticky <= 1'b0;
             reg_irq_sticky <= 1'b0;
         end else begin
-            // Set sticky bits when events occur
             if (spi_done) begin
                 reg_done_sticky <= 1'b1;
             end

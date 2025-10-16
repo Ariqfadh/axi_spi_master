@@ -409,6 +409,32 @@ module axi_spi_master_tb;
         end
 
         repeat(20) @(posedge ACLK);
+
+        // ============================================================
+        // TEST 4: Mode 3 (CPOL=1, CPHA=1)
+        // ============================================================
+        $display("-------- TEST 4: Mode3, TX=0xC3 --------");
+        set_mode(1'b1, 1'b1);
+        set_slave_response(8'hC3);
+        axi_write_simple(ADDR_TX, 32'h000000C3);
+        start_with_mode();
+
+        // Poll status
+        read_data = 32'hFFFFFFFF;
+        while (read_data[0] == 1'b1) begin
+            axi_read(ADDR_STAT, read_data);
+            repeat(2) @(posedge ACLK);
+        end
+        axi_read(ADDR_RX, read_data);
+        if (read_data[7:0] == 8'hC3) begin
+            $display("*** TEST 4 PASSED: RX=0x%02h matches expected 0x%02h ***\n", 
+                     read_data[7:0], 8'hC3);
+        end else begin
+            $display("*** TEST 4 FAILED: Expected 0x%02h, Got 0x%02h ***\n", 
+                     8'hC3, read_data[7:0]);
+        end
+
+        repeat(20) @(posedge ACLK);
         
         $display("========================================");
         $display("  Testbench Complete");
