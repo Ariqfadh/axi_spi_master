@@ -10,8 +10,8 @@ module spi_master #(
     input  wire        start,
     input  wire [7:0]  tx_data,
     input  wire [15:0] clk_div_in,
-    input  wire        cpol,   // 0: idle low, 1: idle high
-    input  wire        cpha,   // 0: sample on leading, 1: sample on trailing
+    input  wire        cpol,
+    input  wire        cpha,
     output reg  [7:0]  rx_data,
     output reg         ready,
     output reg         busy,
@@ -24,7 +24,13 @@ module spi_master #(
     output reg         sclk,
     output reg         cs
 );
-
+    // FSM states
+    localparam READY = 3'b000,
+               IDLE   = 3'b001,
+               LEAD   = 3'b010,
+               TRANSFER = 3'b011,
+               FINISH  = 3'b100;
+    reg [2:0] state, next_state;
     // Internal signals
     reg [7:0]  tx_shift;
     reg [7:0]  rx_shift;
@@ -38,14 +44,21 @@ module spi_master #(
     wire       trailing_edge_is_posedge;
     wire       sample_on_posedge;
     wire       shift_on_posedge;
+    reg        miso_sync1;
+    reg        miso_sync2;
+    reg        sclk_int;
 
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            miso_sync1 <= 1'b0;
+            miso_sync2 <= 1'b0;
+        end else begin
+            miso_sync1 <= miso;
+            miso_sync2 <= miso_sync1;
+        end
+    end
     // FSM states
-    localparam READY    = 2'b00,
-               IDLE     = 2'b01,
-               TRANSFER = 2'b10,
-               FINISH   = 2'b11;
-
-    reg [1:0] state, next_state;
 
     // Edge mapping based on CPOL/CPHA
     assign leading_edge_is_posedge  = (cpol == 1'b0);   // if idle low, leading is rising
@@ -57,37 +70,34 @@ module spi_master #(
     assign shift_on_posedge  = (cpha == 1'b0) ? trailing_edge_is_posedge : leading_edge_is_posedge;
 
     // Clock Divider with explicit edge pulses
+
+    // Blok Divider kamu dengan sedikit penyesuaian
     always @(posedge clk or posedge reset) begin
         if (reset) begin
-            clk_cnt          <= 0;
-            sclk             <= cpol;
-            sclk_rise_pulse  <= 1'b0;
-            sclk_fall_pulse  <= 1'b0;
-        end else if (sclk_en) begin
-            if (clk_cnt == (clk_div_reg/2 - 1)) begin
+            clk_cnt <= 0;
+            sclk_int <= cpol; // Gunakan internal reg
+            {sclk_rise_pulse, sclk_fall_pulse} <= 2'b00;
+        end else if (state == TRANSFER || state == LEAD) begin 
+            if (clk_cnt >= (clk_div_reg/2 - 1)) begin 
                 clk_cnt <= 0;
-                // generate edge pulses based on current level before toggle
-                if (sclk == 1'b0) begin
-                    sclk_rise_pulse <= 1'b1;
-                    sclk_fall_pulse <= 1'b0;
-                end else begin
-                    sclk_rise_pulse <= 1'b0;
-                    sclk_fall_pulse <= 1'b1;
-                end
-                sclk <= ~sclk;
+                sclk_rise_pulse <= (sclk_int == 1'b0);
+                sclk_fall_pulse <= (sclk_int == 1'b1);
+                sclk_int <= ~sclk_int;
             end else begin
                 clk_cnt <= clk_cnt + 1;
-                sclk_rise_pulse <= 1'b0;
-                sclk_fall_pulse <= 1'b0;
+                {sclk_rise_pulse, sclk_fall_pulse} <= 2'b00;
             end
         end else begin
-            clk_cnt          <= 0;
-            sclk             <= cpol; // idle level depends on CPOL
-            sclk_rise_pulse  <= 1'b0;
-            sclk_fall_pulse  <= 1'b0;
+            clk_cnt <= 0;
+            sclk_int <= cpol;
+            {sclk_rise_pulse, sclk_fall_pulse} <= 2'b00;
         end
     end
 
+    always @(posedge clk) begin
+        if (reset) sclk <= cpol;
+        else       sclk <= sclk_int;
+    end
     // State machine
     always @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -130,41 +140,59 @@ module spi_master #(
                         tx_shift    <= tx_data;
                         rx_shift    <= 0;
                         bit_cnt     <= 8;
-                        sclk_en     <= 1;
                         clk_div_reg <= (clk_div_in == 0) ? DEFAULT_CLK_DIV : clk_div_in; 
-                        // For CPHA=0, present first MOSI bit before the first leading edge
-                        if (cpha == 1'b0) begin
-                            mosi     <= tx_data[7];
-                        end
+                        mosi        <= (cpha == 1'b0) ? tx_data[7] : 1'b0;
+                        
+                        // For CPHA=1, MOSI will be set on the first clock edge in TRANSFER state
+                        
                         $display("[SPI_MASTER] Start received: TX=0x%02h, CLK_DIV=%d", tx_data, clk_div_in);
                     end
                 end
 
-                TRANSFER: begin
+                LEAD: begin
                     busy <= 1;
-                    // Use explicit edge pulses to avoid ambiguity
-                    if (sclk_rise_pulse) begin
-                        if (shift_on_posedge) begin
+                    cs   <= 0;
+                    
+                    if (sclk_rise_pulse || sclk_fall_pulse) begin
+                        sclk_en <= 1;
+                        
+                        // CPHA=1: shift first bit
+                        if (cpha == 1'b1) begin
                             mosi     <= tx_shift[7];
                             tx_shift <= {tx_shift[6:0], 1'b0};
                         end
-                        if (sample_on_posedge) begin
-                            rx_shift <= {rx_shift[6:0], miso};
-                            if (bit_cnt > 0) bit_cnt <= bit_cnt - 1;
-                        end
-                    end
-                    if (sclk_fall_pulse) begin
-                        if (!shift_on_posedge) begin
-                            mosi     <= tx_shift[7];
-                            tx_shift <= {tx_shift[6:0], 1'b0};
-                        end
-                        if (!sample_on_posedge) begin
-                            rx_shift <= {rx_shift[6:0], miso};
-                            if (bit_cnt > 0) bit_cnt <= bit_cnt - 1;
+                        // CPHA=0: sample first bit (use sync1 to compensate for one less cycle)
+                        else begin
+                            rx_shift <= {rx_shift[6:0], miso_sync1};
+                            bit_cnt  <= bit_cnt - 1;
                         end
                     end
                 end
 
+                TRANSFER: begin
+                    if (sclk_rise_pulse) begin
+                        if (sample_on_posedge) begin // Mode 0, 2
+                            rx_shift <= {rx_shift[6:0], miso_sync2};
+                            bit_cnt  <= bit_cnt - 1;
+                        end
+                        if (shift_on_posedge) begin // Mode 1, 3
+                            mosi     <= tx_shift[7];
+                            tx_shift <= {tx_shift[6:0], 1'b0};
+                        end
+                    end
+                    if (sclk_fall_pulse) begin
+                        if (!sample_on_posedge) begin // Mode 1, 3
+                            rx_shift <= {rx_shift[6:0], miso_sync2};
+                            bit_cnt  <= bit_cnt - 1;
+                        end
+                        if (!shift_on_posedge) begin // Mode 0, 2
+                            if (bit_cnt > 0) begin // Jangan geser bit ke-9
+                                mosi     <= tx_shift[7];
+                                tx_shift <= {tx_shift[6:0], 1'b0};
+                            end
+                        end
+                    end
+                end
                 FINISH: begin
                     busy    <= 0;
                     done    <= 1;
@@ -183,10 +211,16 @@ module spi_master #(
         next_state = state;
         case (state)
             READY:    next_state = IDLE;
-            IDLE:     if (start) next_state = TRANSFER;
-            TRANSFER: if (bit_cnt == 0)
+            IDLE:     if (start) next_state = LEAD;
+            LEAD:     if (sclk_rise_pulse || sclk_fall_pulse) next_state = TRANSFER;
+            TRANSFER: begin
+                    if (bit_cnt == 0 && (sclk_rise_pulse || sclk_fall_pulse)) 
                         next_state = FINISH;
+                    else 
+                        next_state = TRANSFER;
+                end
             FINISH:   next_state = READY;
+            default:  next_state = READY;
         endcase
     end
 
